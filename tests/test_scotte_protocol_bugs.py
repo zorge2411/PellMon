@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from Scotteprotocol import Protocol
+from test_burner_sim_pty import stop_protocol, wait_connected
 
 _SIM_PATH = Path(__file__).resolve().parents[1] / "tools" / "burner_sim.py"
 _spec = importlib.util.spec_from_file_location("burner_sim_bugs", _SIM_PATH)
@@ -115,14 +116,12 @@ def sim_factory():
         sims.append(sim)
         p = bounded(Protocol, path, "6.99")
         protocols.append(p)
+        wait_connected(p)
         return sim, p
 
     yield make
     for p in protocols:
-        try:
-            p.ser.close()
-        except Exception:
-            pass
+        stop_protocol(p)
     for s in sims:
         s.stop()
 

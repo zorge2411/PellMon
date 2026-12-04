@@ -55,6 +55,27 @@ def _reset_shared_frames():
         f.indexWriteTime = [0.0] * len(f.dataDef)
 
 
+def wait_connected(p, timeout=10.0):
+    """Wait until the poll thread has opened the port and the burner answered."""
+    deadline = time.time() + timeout
+    while p.connection_state != "connected":
+        if time.time() > deadline:
+            pytest.fail("not connected within %s s (%s)" % (timeout, p.connection_reason))
+        time.sleep(0.05)
+
+
+def stop_protocol(p):
+    """Stop the poll thread, so it does not keep reopening a reused /dev/pts/N."""
+    stop = getattr(p, "stop", None)
+    if stop is not None:
+        stop()
+    else:
+        try:
+            p.ser.close()
+        except Exception:
+            pass
+
+
 @pytest.fixture
 def burner_sim_factory():
     _reset_shared_frames()
@@ -71,14 +92,12 @@ def burner_sim_factory():
         if connect:
             protocol = bounded(Protocol, path, version)
             protocols.append(protocol)
+            wait_connected(protocol)
         return sim, path, protocol
 
     yield make
     for p in protocols:
-        try:
-            p.ser.close()
-        except Exception:
-            pass
+        stop_protocol(p)
     for s in sims:
         s.stop()
     _reset_shared_frames()

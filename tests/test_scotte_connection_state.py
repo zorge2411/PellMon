@@ -50,14 +50,18 @@ def test_threshold_constant_is_three():
 
 def test_nonexistent_port_serves_nothing():
     p = bounded(Protocol, "/nonexistent/ttyXYZ", "auto")
-    assert p.connection_state == "no_connection"
-    assert "/nonexistent/ttyXYZ" in p.connection_reason
-    assert not p.is_alive()          # no poll thread
-    with pytest.raises(IOError):
-        p.getItem("power")
-    with pytest.raises(IOError):
-        p.setItem("boiler_temp_set", "65")
-    assert "power" in p.getDataBase()  # item names still registered
+    try:
+        assert p.connection_state == "no_connection"
+        assert "/nonexistent/ttyXYZ" in p.connection_reason
+        assert p.is_alive()              # the poll thread keeps trying to open
+        with pytest.raises(IOError, match="no connection to the burner"):
+            bounded(p.getItem, "power")
+        with pytest.raises(IOError, match="no connection to the burner"):
+            bounded(p.setItem, "boiler_temp_set", "65")
+        assert "power" in p.getDataBase()  # item names still registered
+    finally:
+        bounded(p.stop, timeout=5)
+    assert not p.is_alive()
 
 
 def test_demo_mode_is_explicit():
