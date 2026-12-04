@@ -165,12 +165,12 @@ def test_silent_port_is_reopened_as_a_safety_net(make_protocol, make_sim, monkey
     sim = make_sim()
     p = make_protocol(sim.slave_path, "6.34")
     wait_connected(p)
-    generation = p._generation
     sim.drop_rate = 1.0
     for name in ["blower_low", "motor_time", "blower_mid"]:
         with pytest.raises(IOError):
             bounded(p.getItem, name)
     assert p.connection_state == "no_connection"
+    generation = p._generation   # the loss is counted, the reopen is still to come
     wait_for(lambda: p._generation > generation, "the silent port to be reopened")
     sim.drop_rate = 0.0
     assert read_until_ok(p, "blower_low") == "20"

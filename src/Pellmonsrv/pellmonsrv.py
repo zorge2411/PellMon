@@ -569,8 +569,10 @@ class Poller(threading.Thread):
                         try:
                             # Strange fix for stange problem with some scotte burners
                             conf.database['oxygen_regulation'].value
-                        except Exception:
-                            logger.exception('error in retry for %s'%data['name'])
+                        except Exception as e:
+                            # no traceback: this repeats for every data item while the
+                            # burner is unreachable, and the log is not rotated
+                            logger.warning('error in retry for %s: %s'%(data['name'], e))
                     except Exception:
                         logger.exception('error polling %s'%data['name'])
                         

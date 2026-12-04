@@ -46,6 +46,22 @@ REOPEN_INTERVAL = 5.0
 # (median dropout in a long running installation: 23 s), so this is not shorter.
 SILENCE_REOPEN_AFTER = 60.0
 
+# Write safety: a write changes how the burner runs, so it is sent soon after it
+# was requested or not at all, and it is never retried.
+
+# A write the poll thread has not started to send within this many seconds is
+# dropped. Shorter than SETITEM_WAIT, so there is time left to get the reply.
+WRITE_EXPIRY = 5.0
+
+# Longest time setItem waits for the poll thread. setItem runs on the D-Bus main
+# loop, so this and QUEUE_PUT_TIMEOUT together must stay well below the D-Bus
+# reply timeout (about 25 s).
+SETITEM_WAIT = 10.0
+
+# Longest time to wait for room in the command queue (only full if the poll
+# thread is far behind or stuck).
+QUEUE_PUT_TIMEOUT = 2.0
+
 # Everything that means "the serial link failed"
 IO_ERRORS = (serial.SerialException, OSError)
 try:
@@ -66,6 +82,44 @@ LINK_MODES = (
 CONNECTED = 'connected'
 NO_CONNECTION = 'no_connection'
 DEMO = 'demo'
+
+class WriteCommand:
+    """One write on its way from a caller to the poll thread.
+
+    claim() (poll thread, just before the bytes leave) and cancel() (caller,
+    giving up) exclude each other: a cancelled write is never sent. The lock is
+    not held during the serial I/O, so cancel() never blocks on a stuck port."""
+
+    def __init__(self, frame, generation):
+        self.frame = frame                  # address and value, no checksum
+        self.generation = generation        # link the write was requested on
+        self.deadline = time.monotonic() + WRITE_EXPIRY
+        self.lock = threading.Lock()
+        self.cancelled = False
+        self.sent = False
+        self.reply = queue.Queue(1)         # answered once by the poll thread
+
+    def claim(self, protocol):
+        """Mark as sent and return True, if it may still be sent."""
+        with self.lock:
+            if (self.cancelled or time.monotonic() > self.deadline
+                    or self.generation != protocol._generation):
+                return False
+            self.sent = True
+            return True
+
+    def cancel(self):
+        """Stop an unsent write. Returns True if it had been sent already."""
+        with self.lock:
+            self.cancelled = True
+            return self.sent
+
+    def wait(self, timeout):
+        """Return the reply, or None if there is none within timeout."""
+        try:
+            return self.reply.get(timeout=timeout)
+        except queue.Empty:
+            return None
 
 class Protocol(threading.Thread):
     """Provides read/write functions for parameters/measurement data 
@@ -94,7 +148,7 @@ class Protocol(threading.Thread):
         self._real_port = False
         self._auto_version = False
         self._stop_event = threading.Event()
-        self._generation = 0          # counts lost links
+        self._generation = 0          # counts lost links; queued writes die with theirs
         self._detect_pending = False
         self._open_error = None
         self._last_open_attempt = float('-inf')
@@ -147,6 +201,10 @@ class Protocol(threading.Thread):
             changed = state != self.connection_state
             self.connection_state = state
             self.connection_reason = reason
+            if changed and state == NO_CONNECTION:
+                # a burner that stops answering is a lost link too, even while
+                # the port stays open
+                self._generation += 1
             callback = self.on_connection_change
         if not changed:
             return
@@ -215,9 +273,10 @@ class Protocol(threading.Thread):
                     responseQueue = queue.Queue(3)
                     try:  # Send "read parameter value" message to pollThread
                         if writeTime>readTime or time.time()-writeTime < 4.0:
-                            self.q.put(("FORCE_GET", dataparam.frame,responseQueue))
+                            kind = "FORCE_GET"
                         else:
-                            self.q.put(("GET", dataparam.frame,responseQueue))
+                            kind = "GET"
+                        self.q.put((kind, dataparam.frame, responseQueue), timeout=QUEUE_PUT_TIMEOUT)
                         try:  # and wait for a response                 
                             ok=responseQueue.get(True, 5)
                         except queue.Empty:
@@ -260,8 +319,13 @@ class Protocol(threading.Thread):
 
         Returns the string 'OK' on success. Never returns device reply text.
         Raises ValueError for local validation failures (not a number, out of
-        range, not a setting) and IOError if the device rejected the write or
-        did not answer. The raw device reply is only written to the log."""
+        range, not a setting) and IOError if the link is down, the device
+        rejected the write or it did not answer. The raw device reply is only
+        written to the log.
+
+        Returns within QUEUE_PUT_TIMEOUT + SETITEM_WAIT. After an IOError the
+        write is not sent later; if it was already on the wire, whether the
+        burner applied it is unknown."""
         try:
             if not raw:
                 s = dataTransformations[param].encode(s)
@@ -269,8 +333,6 @@ class Protocol(threading.Thread):
             pass
         if self.dummyDevice:
             return 'OK'
-        if self._real_port and self.ser is None:
-            raise IOError(0, 'no connection to the burner')
         dataparam=self.dataBase[param]
         if not hasattr(dataparam, 'address'):
             logger.warning('setItem %s: not a setting value', param)
@@ -283,6 +345,13 @@ class Protocol(threading.Thread):
         if not (value >= dataparam.min and value <= dataparam.max):
             logger.warning('setItem %s: value %r out of range %s..%s', param, s, dataparam.min, dataparam.max)
             raise ValueError("Expected value "+str(dataparam.min)+".."+str(dataparam.max))
+        # Read the generation before the state: a link lost in between then
+        # makes the command stale. Nothing is queued while the link is down.
+        generation = self._generation
+        if self.ser is None or self.connection_state == NO_CONNECTION:
+            logger.warning('setItem %s: not written, no connection to the burner', param)
+            raise IOError(0, 'no connection to the burner')
+        command = None
         try:
             if hasattr(dataparam, 'frame'):
                 # Save time when this index was written
@@ -293,15 +362,28 @@ class Protocol(threading.Thread):
                 decimals = 0
             s=("{:0>4.0f}".format(value * pow(10, decimals)))
             # Send "write parameter value" message to pollThread
-            responseQueue = queue.Queue() 
-            self.q.put(("PUT", dataparam.address + s, responseQueue))
-            response = responseQueue.get()
+            command = WriteCommand(dataparam.address + s, generation)
+            self.q.put(("PUT", command, command.reply), timeout=QUEUE_PUT_TIMEOUT)
+            response = command.wait(SETITEM_WAIT)
+        except queue.Full:
+            logger.warning('setItem %s: not written, command queue full', param)
+            raise IOError(0, 'SetItem failed: command queue full')
         except Exception as e:
+            if command is not None:
+                command.cancel()
             logger.exception('Unexpected error in setItem: %s', e)
             raise IOError(0, 'SetItem failed')
-        # Only "no answer" says anything about connectivity; a rejection is still an answer
-        self._notify_result(response != "No answer")
-        if response == self.addCheckSum('OK'):
+        if response is None:
+            if command.cancel():
+                logger.warning('setItem %s: no reply in time, the burner may or may not have applied it', param)
+            else:
+                logger.warning('setItem %s: not written, the poll thread did not get to it in time', param)
+            raise IOError(0, 'SetItem failed: no answer')
+        # Only "no answer" says anything about connectivity; a rejection is still
+        # an answer. A write that was never sent says nothing.
+        if command.sent:
+            self._notify_result(response != "No answer")
+        if command.sent and response == self.addCheckSum('OK'):
             logger.info('Parameter %s = %s'%(param,s))
             return 'OK'
         logger.warning('setItem %s rejected or unanswered, raw reply %r', param, response)
@@ -419,7 +501,8 @@ class Protocol(threading.Thread):
     def _drop_port(self, reason):
         """Give up the current link: close the port and fail all waiting commands."""
         self._close_port()
-        self._generation += 1
+        with self._conn_lock:
+            self._generation += 1
         self._detect_pending = False
         # state first, so a caller that wakes up sees the link as down
         self._set_connection_state(NO_CONNECTION, reason)
@@ -531,16 +614,19 @@ class Protocol(threading.Thread):
             commandqueue[2].put(result)
 
     def _put(self, command):
-        """Write parameter/command, return the reply or "No answer"."""
-        s = self.addCheckSum(command)
+        """Send a WriteCommand once, return the reply or "No answer"."""
         if self.frame_term_crlf:
-            s += '\r\n'
-        logger.debug('serial write'+s)
+            # These old versions don't answer a write, so it cannot be confirmed
+            logger.warning('write %s refused: not supported in CRLF mode', command.frame)
+            return "No answer"
+        s = self.addCheckSum(command.frame)
         self.ser.flushInput()
+        # decided here, after everything that can block before the bytes leave
+        if not command.claim(self):
+            logger.info('dropping stale write %s', command.frame)
+            return "No answer"
+        logger.debug('serial write'+s)
         self.ser.write(s.encode('latin-1'))
-        if self.frame_term_crlf:
-            # These old versions don't answer at all, assume it went ok
-            return "OK"
         line = self.ser.read(3 if self.checksum else 2).decode('latin-1')
         logger.debug('serial read'+line)
         if line:

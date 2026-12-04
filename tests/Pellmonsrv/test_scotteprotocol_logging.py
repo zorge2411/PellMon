@@ -54,7 +54,8 @@ def test_scotteprotocol_set_item_unexpected_error_logs_exception(caplog):
     """Verify unexpected errors during setItem log via logger.exception with exc_info attached."""
     protocol = Protocol(None, "6.99")
     protocol.dummyDevice = False
-    protocol.ser = None
+    protocol.ser = object()          # link up, so the write gets to the queue
+    protocol.connection_state = "connected"
 
     class FaultyQueue:
         def put(self, *args, **kwargs):
