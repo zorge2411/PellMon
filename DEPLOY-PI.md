@@ -129,7 +129,7 @@ echo "SERIAL_GID=46" >> .env
 **Note:** with the wrong group the log shows `Could not open serial port ...
 Permission denied`, and the main page shows the red "No connection to the burner"
 banner with the reason; no burner values are served. Check the main page (no
-banner) and the log (`serial port ok`, see troubleshooting) before believing any reading.
+banner) and the log (`Serial port ... opened` followed by `Connected`, see troubleshooting) before believing any reading.
 
 **f) NBE discovery (untested).** NBE discovery is a UDP broadcast to port 8483. The
 default Docker bridge network usually does not forward broadcasts to your LAN. If the
@@ -595,8 +595,8 @@ If the container is stopped or restarting, read it directly on the host:
 tail -40 "${PELLMON_DATA_DIR:-./pellmon-data}/logs/pellmon.log"
 ```
 
-Look for `Activated plugins:` and then `serial port ok`. `Could not open serial port`
-means the permission or device problem above; the main page then shows the red "No
+Look for `Activated plugins:`, then `Serial port ... opened` and `Connected`. `Could not open serial port`
+means the permission or device problem above (the daemon keeps retrying); the main page then shows the red "No
 connection to the burner" banner and no burner values are served.
 
 **Log level and log size.** The daemon logs at `info` by default. `debug` logs every

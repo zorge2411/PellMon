@@ -39,7 +39,9 @@ def test_scotteprotocol_serial_open_failure_logs_error(monkeypatch, caplog):
         finally:
             protocol.stop()
 
-    error_records = [r for r in caplog.records if r.levelno == logging.ERROR]
+    # other tests may have left poll threads retrying their own ports
+    error_records = [r for r in caplog.records
+                     if r.levelno == logging.ERROR and "/dev/nonexistent_burner" in r.getMessage()]
     # logged once per state change, not on every retry
     assert len(error_records) == 1, "Expected one ERROR-level record for the failing open"
     record = error_records[0]

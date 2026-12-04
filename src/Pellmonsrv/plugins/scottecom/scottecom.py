@@ -49,8 +49,9 @@ class scottecom(protocols):
             serialport = (self.conf.get('serialport') or '').strip()
             chipversion = self.conf.get('chipversion') or 'auto'
             self.protocol = Protocol(serialport if serialport else None, chipversion)
-            self._on_connection_change(self.protocol.connection_state, self.protocol.connection_reason)
+            # callback first: the poll thread may connect at any moment from here on
             self.protocol.on_connection_change = self._on_connection_change
+            self._on_connection_change(self.protocol.connection_state, self.protocol.connection_reason)
             self.allparameters = self.protocol.getDataBase()
 
             """Get list of all data/parameter/command items"""
