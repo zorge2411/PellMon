@@ -42,7 +42,7 @@ the simulator (see the tests).
 | `--seed N` | deterministic random drift |
 | `--chip-version STR` | version reported in Z04 index 1 (default `" 6.99"`) |
 | `--no-checksum` | emulate chips without checksums |
-| `--crlf` | terminate responses with CRLF (with `--no-checksum`, writes get no answer, as `Protocol.run` assumes for such chips) |
+| `--crlf` | terminate responses with CRLF (with `--no-checksum`, writes get no answer; `Protocol` refuses to send a write in CRLF mode) |
 | `--drop-rate F` | fraction (0.0-1.0) of responses silently dropped |
 | `--corrupt-checksum-rate F` | fraction of responses sent with a wrong checksum byte |
 | `--delay S` | sleep S seconds before every response |
@@ -98,9 +98,11 @@ plausible values came from a real-burner telemetry export (values only).
    Sim: `OK`/`E1`/`E0` with checksum.
 7. **CRLF era.** Spec: older chips have no terminator, newer chips "may" use
    CRLF. Code: CRLF mode is the last auto-detect fallback after checksums are
-   switched off (treated as the oldest chips) and writes are assumed to succeed
-   with no read. Contradictory era assignment. Sim: `--crlf` appends CRLF to
-   responses; with `--no-checksum` it never answers writes (code's assumption).
+   switched off (treated as the oldest chips). Contradictory era assignment.
+   Such chips are not expected to answer writes, so a write cannot be
+   confirmed: the code used to report it as `OK`, FIXED: `setItem` now raises
+   `IOError` and sends nothing in CRLF mode. Sim: `--crlf` appends CRLF to
+   responses; with `--no-checksum` it never answers writes.
 8. **CRLF + checksum.** With checksums on, `Frame.getLength` returns
    `frameLength + 1` and ignores CRLF, so a chip sending checksum AND CRLF
    leaves 2 unread bytes (cleared by the next `flushInput`). Works only by
