@@ -52,10 +52,16 @@ class scottecom(protocols):
             # callback first: the poll thread may connect at any moment from here on
             self.protocol.on_connection_change = self._on_connection_change
             self._on_connection_change(self.protocol.connection_state, self.protocol.connection_reason)
-            self.allparameters = self.protocol.getDataBase()
+            # The items are registered once. With chipversion=auto they depend on
+            # what the burner reports, so give it a bounded time to answer
+            if not self.protocol.wait_for_version():
+                self.logger.warning('chip version not detected at start-up: registering the '
+                    'items for chip version 6.99. Restart PellMon when the burner answers, '
+                    'or set chipversion')
+            params = self.protocol.getDataBase()
+            self.allparameters = params
 
             """Get list of all data/parameter/command items"""
-            params = self.protocol.getDataBase()
             for item in params:
                 dbitem = Getsetitem(item, None, lambda i:self.getItem(i), lambda i,v:self.setItem(i,v))
                 if hasattr(params[item], 'max'): 

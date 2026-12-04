@@ -46,6 +46,11 @@ REOPEN_INTERVAL = 5.0
 # (median dropout in a long running installation: 23 s), so this is not shorter.
 SILENCE_REOPEN_AFTER = 60.0
 
+# With chipversion=auto the caller registers its items once, so it waits for the
+# first connection attempt to finish (see wait_for_version). A silent burner takes
+# about 9 s (one second per probe); this is the limit if the attempt hangs.
+START_WAIT = 15.0
+
 # Write safety: a write changes how the burner runs, so it is sent soon after it
 # was requested or not at all, and it is never retried.
 
@@ -147,6 +152,10 @@ class Protocol(threading.Thread):
         # True when this object opens (and reopens) the device itself
         self._real_port = False
         self._auto_version = False
+        self._version_known = False     # auto: the item list matches the chip
+        self._no_version_frame = False  # auto: chip older than 4.99
+        # set when the first attempt to open the port and detect has ended
+        self._start_done = threading.Event()
         self._stop_event = threading.Event()
         self._generation = 0          # counts lost links; queued writes die with theirs
         self._detect_pending = False
@@ -192,6 +201,18 @@ class Protocol(threading.Thread):
 
     def getDataBase(self):
         return self.dataBase  
+
+    def wait_for_version(self):
+        """Wait for the first connection attempt, at most START_WAIT seconds.
+
+        Call before building anything from getDataBase(). Returns False only with
+        chipversion=auto when the version is still unknown, so that the database
+        is the 6.99 default: no port, no answer, or the attempt did not finish.
+        Returns at once for a pinned version, demo mode and injected transports."""
+        if not self._auto_version:
+            return True
+        self._start_done.wait(START_WAIT)
+        return self._version_known
 
     def _set_connection_state(self, state, reason):
         """Change the connection state; the callback fires once per transition."""
@@ -434,6 +455,7 @@ class Protocol(threading.Thread):
             except Exception:
                 logger.exception('poll thread error')
                 self._stop_event.wait(1.0)
+        self._start_done.set()
         self._close_port()
         self._fail_pending()
 
@@ -492,11 +514,13 @@ class Protocol(threading.Thread):
                 self._consecutive_failures = 0
             self.ser = port
             self._last_probe = 0.0
-            self._detect()
+            self._detect(at_start=not self._start_done.is_set())
             self._silent_since = time.monotonic()
         except Exception as e:
             logger.exception('opening the serial port failed')
             self._drop_port('serial port %s cannot be used: %s' % (self.device, e))
+        finally:
+            self._start_done.set()
 
     def _drop_port(self, reason):
         """Give up the current link: close the port and fail all waiting commands."""
@@ -529,20 +553,65 @@ class Protocol(threading.Thread):
                 frame.readtime = 0.0
                 frame.indexWriteTime = [0.0] * len(frame.dataDef)
 
-    def _detect(self):
+    def _detect(self, at_start=False):
         """Find the checksum and CRLF settings, and with chipversion=auto the version.
 
         Poll thread only: talks to the port directly (using the command queue here
         would make the thread wait for itself). Returns True if the burner answered;
-        otherwise the default settings are restored and detection stays pending."""
+        otherwise the default settings are restored and detection stays pending.
+
+        at_start is the attempt wait_for_version waits for. It takes longer, which
+        no read can afford: callers of getItem only wait 5 s."""
         from .datamap import dataBaseMap
         version_param = dataBaseMap['version'][('4.99', 'zzzz')]
-        if self._auto_version:
-            frame = version_param.frame
+        # a frame that every chip version has
+        common = dataBaseMap['power'][('0000', 'zzzz')].frame
+        if not self._auto_version or self._no_version_frame:
+            frames = (common,)
+        elif at_start:
+            # the version frame twice, as one reply may get lost; then see if
+            # this is a chip that answers but has no version frame
+            frames = (version_param.frame, version_param.frame, common)
         else:
-            # known version: poll a frame that every chip version has
-            frame = dataBaseMap['power'][('0000', 'zzzz')].frame
+            frames = (version_param.frame,)
         self._detect_pending = True
+        version = None
+        try:
+            for frame in frames:
+                found = self._find_link_mode(frame)
+                if found is not None:
+                    break
+            if found is not None and self._auto_version:
+                # after the common frame, ask for the version once more
+                if frame is version_param.frame or self._read_frame(version_param.frame):
+                    text = version_param.frame.get(version_param.index).strip()
+                    if text[:1].isdigit():
+                        version = text
+                    self._no_version_frame = False
+                elif at_start or self._no_version_frame:
+                    version = '4.00'    # chips without the version frame
+                    self._no_version_frame = True
+                    logger.info("can't read the chip version, assuming 4.00")
+        except IO_ERRORS as e:
+            logger.error('Serial communication error: %s', e)
+            self._drop_port('serial port %s lost: %s' % (self.device, e))
+            return False
+        if found is None:
+            logger.info('Not connected? Check the cables')
+            return False
+        self._detect_pending = False
+        if version is not None:
+            self._use_version(version)
+        logger.info(found)
+        with self._conn_lock:
+            self._consecutive_failures = 0
+        # after the database, so nobody sees the link up with the wrong items
+        self._set_connection_state(CONNECTED, '')
+        return True
+
+    def _find_link_mode(self, frame):
+        """Poll frame with each of LINK_MODES. Keeps the settings that got an
+        answer and returns its log message, or restores the defaults."""
         found = None
         try:
             for checksum, crlf, message in LINK_MODES:
@@ -550,34 +619,31 @@ class Protocol(threading.Thread):
                     break
                 self.checksum = checksum
                 self.frame_term_crlf = crlf
-                line = self._exchange(self._poll_string(frame), frame.getLength(self))
-                if line and frame.parse(line, self):
+                if self._read_frame(frame):
                     found = message
                     break
-        except IO_ERRORS as e:
-            logger.error('Serial communication error: %s', e)
-            self._drop_port('serial port %s lost: %s' % (self.device, e))
-            return False
         finally:
             # a fallback that got no answer must not stick
             if found is None:
                 self.checksum = True
                 self.frame_term_crlf = False
-        if found is None:
-            logger.info('Not connected? Check the cables')
-            return False
-        self._detect_pending = False
-        if self._auto_version:
-            version = frame.get(version_param.index).strip()
-            if version[:1].isdigit():
-                # before "connected", so nobody sees the link up with the wrong items
-                self.dataBase = self.createDataBase(version)
-                logger.info('chip version detected as: %s'%version)
-        logger.info(found)
-        with self._conn_lock:
-            self._consecutive_failures = 0
-        self._set_connection_state(CONNECTED, '')
-        return True
+        return found
+
+    def _read_frame(self, frame):
+        """Poll frame once with the current settings, True if it parsed."""
+        line = self._exchange(self._poll_string(frame), frame.getLength(self))
+        return bool(line) and frame.parse(line, self)
+
+    def _use_version(self, version):
+        """chipversion=auto: build the database for the version of the chip."""
+        database = self.createDataBase(version)
+        # items built from the old database are not rebuilt after start-up
+        if self._start_done.is_set() and set(database) != set(self.dataBase):
+            logger.warning('chip version %s was read after start-up: restart PellMon '
+                           'so that the item list matches it', version)
+        self.dataBase = database
+        self._version_known = True
+        logger.info('chip version detected as: %s'%version)
 
     # ------------------------------------------------------------ commands
     def _poll_string(self, frame):

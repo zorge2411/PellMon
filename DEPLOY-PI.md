@@ -70,6 +70,10 @@ the plugin file for your burner:
   keys `serialport` and `chipversion` (`auto` or explicit). **For a Scotte burner on a
   USB serial adapter you normally only need to check that `serialport = /dev/ttyUSB0`
   matches the device name on the Pi** (step e).
+  With `chipversion = auto` the item list is chosen once, at start-up: PellMon waits
+  up to 15 s for the burner's version. If the port is missing or the burner does not
+  answer, the 6.99 list is used and the log says so; restart PellMon once the burner
+  answers, or set the version explicitly.
 - NBE (network): `config/conf.d/plugins/nbecom.conf`, section `[plugin_NBEcom]`,
   keys `serial` and `password`.
 
