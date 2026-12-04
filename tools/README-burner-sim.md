@@ -49,6 +49,7 @@ the simulator (see the tests).
 | `--offline-after N` | answer N commands, then stop answering |
 | `--read-only` | answer `E1` to every write, table untouched |
 | `--freeze` | disable value drift (constant table; used by tests) |
+| `--idle-reset S` | discard a partial command after S seconds of silence (default 0.2) |
 
 Library use: `BurnerSim(**opts)`, `start()` -> slave path, `stop()`,
 `received_commands`, `sent_responses`, `table`, `tick(dt)`. Fault-injection

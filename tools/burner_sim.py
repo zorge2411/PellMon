@@ -158,7 +158,7 @@ class BurnerSim(object):
     def __init__(self, seed=None, chip_version=' 6.99', checksum=True,
                  crlf=False, drop_rate=0.0, corrupt_checksum_rate=0.0,
                  delay=0.0, offline_after=None, read_only=False,
-                 freeze=False):
+                 freeze=False, idle_reset=0.2):
         self.rng = random.Random(seed)
         self.chip_version = chip_version
         self.checksum = checksum
@@ -169,6 +169,8 @@ class BurnerSim(object):
         self.offline_after = offline_after
         self.read_only = read_only
         self.freeze = freeze
+        # seconds of silence after which a partial command is thrown away
+        self.idle_reset = idle_reset
 
         self.received_commands = []   # exact bytes of every command received
         self.sent_responses = []      # exact bytes of every response sent
@@ -364,11 +366,17 @@ class BurnerSim(object):
     def _serve(self):
         buf = b''
         need = 7 + (1 if self.checksum else 0)
+        last_rx = time.monotonic()
         while not self._stop.is_set():
             try:
                 r, _, _ = select.select([self.master_fd], [], [], 0.1)
             except (OSError, ValueError):
                 break
+            # commands have no start marker, so a short or long probe would
+            # misalign every later command unless leftovers are dropped
+            if buf and time.monotonic() - last_rx >= self.idle_reset:
+                logger.info('idle gap: discarded %d partial bytes', len(buf))
+                buf = b''
             if not r:
                 continue
             try:
@@ -377,6 +385,7 @@ class BurnerSim(object):
                 time.sleep(0.05)
                 continue
             buf += data
+            last_rx = time.monotonic()
             while True:
                 # commands always start with a letter, so stray CR/LF from a
                 # crlf-terminated command can be dropped safely
@@ -432,6 +441,7 @@ def parse_args(argv=None):
     p.add_argument('--offline-after', type=int, default=None, help='stop answering after N commands')
     p.add_argument('--read-only', action='store_true', help='answer E1 to every write')
     p.add_argument('--freeze', action='store_true', help='disable value drift (constant table)')
+    p.add_argument('--idle-reset', type=float, default=0.2, help='discard a partial command after this many seconds of silence')
     p.add_argument('-v', '--verbose', action='store_true', help='log every RX/TX byte sequence')
     return p.parse_args(argv)
 
@@ -448,7 +458,8 @@ def main(argv=None):
                     drop_rate=args.drop_rate,
                     corrupt_checksum_rate=args.corrupt_checksum_rate,
                     delay=args.delay, offline_after=args.offline_after,
-                    read_only=args.read_only, freeze=args.freeze)
+                    read_only=args.read_only, freeze=args.freeze,
+                    idle_reset=args.idle_reset)
     path = sim.start()
     sys.stdout.write('pty: %s\n' % path)
     sys.stdout.flush()

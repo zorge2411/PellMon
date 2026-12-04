@@ -8,6 +8,7 @@ Tests that need a pty skip on Windows; the pure in-process ones still run.
 import concurrent.futures
 import importlib.util
 import os
+import select
 import sys
 import time
 from pathlib import Path
@@ -134,6 +135,27 @@ def test_sim_drift_is_seed_deterministic_and_bounded():
 
 
 # ------------------------------------------------------------------ pty tests
+
+@needs_pty
+def test_sim_discards_partial_command_after_idle_gap():
+    """A probe of the wrong length must not misalign every later command."""
+    sim = burner_sim.BurnerSim(seed=1, freeze=True)
+    path = sim.start()
+    fd = os.open(path, os.O_RDWR | os.O_NOCTTY)
+    try:
+        os.write(fd, b"Z000")                      # partial command
+        time.sleep(0.6)                            # longer than idle_reset
+        command = burner_sim.add_checksum("Z040000").encode("latin-1")
+        os.write(fd, command)
+        ready, _, _ = select.select([fd], [], [], 2.0)
+        assert ready, "no answer to the full command"
+        time.sleep(0.1)
+        assert os.read(fd, 100) == sim.render_frame("Z04").encode("latin-1")
+        assert sim.received_commands == [command]
+    finally:
+        os.close(fd)
+        sim.stop()
+
 
 @needs_pty
 def test_read_roundtrip(burner_sim_factory):
