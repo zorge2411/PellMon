@@ -1,9 +1,11 @@
 """Tests for Scotteprotocol imports, database initialization, and exception logging."""
 
 import logging
+import time
 import pytest
 import serial
 import Scotteprotocol
+import Scotteprotocol.protocol as protocol_module
 from Scotteprotocol import Protocol
 import Pellmonsrv.plugins.scottecom as scottecom_mod
 
@@ -25,25 +27,35 @@ def test_scotteprotocol_serial_open_failure_logs_error(monkeypatch, caplog):
         raise serial.SerialException("Mocked serial open failure")
 
     monkeypatch.setattr(serial.Serial, "open", mock_open)
+    monkeypatch.setattr(protocol_module, "REOPEN_INTERVAL", 0.05)
 
     with caplog.at_level(logging.ERROR, logger="pellMon"):
         protocol = Protocol("/dev/nonexistent_burner", "6.99")
+        try:
+            time.sleep(1.5)                  # the poll thread retries the open
+            assert protocol.is_alive()
+            assert protocol.dummyDevice is False
+            assert protocol.connection_state == "no_connection"
+        finally:
+            protocol.stop()
 
-    error_records = [r for r in caplog.records if r.levelno == logging.ERROR]
-    assert error_records, "Expected an ERROR-level record when serial port open fails"
+    # other tests may have left poll threads retrying their own ports
+    error_records = [r for r in caplog.records
+                     if r.levelno == logging.ERROR and "/dev/nonexistent_burner" in r.getMessage()]
+    # logged once per state change, not on every retry
+    assert len(error_records) == 1, "Expected one ERROR-level record for the failing open"
     record = error_records[0]
+    assert record.exc_info is None
     assert "Could not open serial port" in record.getMessage()
     assert "Mocked serial open failure" in record.getMessage()
-    assert protocol.dummyDevice is False
-    assert protocol.port_failed is True
-    assert protocol.connection_state == "no_connection"
 
 
 def test_scotteprotocol_set_item_unexpected_error_logs_exception(caplog):
     """Verify unexpected errors during setItem log via logger.exception with exc_info attached."""
     protocol = Protocol(None, "6.99")
     protocol.dummyDevice = False
-    protocol.ser = None
+    protocol.ser = object()          # link up, so the write gets to the queue
+    protocol.connection_state = "connected"
 
     class FaultyQueue:
         def put(self, *args, **kwargs):
