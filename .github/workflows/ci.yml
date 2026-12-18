@@ -91,6 +91,10 @@ jobs:
     name: Bump version and publish Docker image
     needs: test
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    # Serialise the two jobs that push to master and Docker Hub.
+    concurrency:
+      group: release-master
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -153,7 +157,12 @@ jobs:
   rebuild:
     name: Weekly security rebuild
     needs: test
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # workflow_dispatch can target any branch; only master may bump, tag and push :latest.
+    if: github.ref == 'refs/heads/master' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    # Serialise the two jobs that push to master and Docker Hub.
+    concurrency:
+      group: release-master
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
