@@ -78,3 +78,18 @@ def test_test_job_not_event_gated(ci):
     assert "github.event_name" not in str(job.get("if", ""))
     for step in job["steps"]:
         assert "github.event_name" not in str(step.get("if", ""))
+
+
+def test_rebuild_only_from_master_ref(ci):
+    cond = ci["jobs"]["rebuild"]["if"]
+    assert "github.ref == 'refs/heads/master'" in cond
+    # && must bind to the whole event clause, so parenthesise the OR
+    assert "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')" in cond
+
+
+def test_publish_and_rebuild_share_concurrency_group(ci):
+    pub = ci["jobs"]["publish"]["concurrency"]
+    reb = ci["jobs"]["rebuild"]["concurrency"]
+    assert pub == reb
+    assert pub["cancel-in-progress"] is False
+    assert pub["group"]
