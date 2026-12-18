@@ -9,6 +9,12 @@ on:
     branches:
       - master
       - python3-migration
+  # Scheduled workflows run only from the default branch, and GitHub disables
+  # them after 60 days without repository activity (re-enable from the Actions tab).
+  # 04:17 UTC Monday: off the hour, because GitHub delays top-of-hour runs.
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
 
 jobs:
   test:
@@ -143,3 +149,106 @@ jobs:
           tags: |
             peterscholer74/pellmon:latest
             peterscholer74/pellmon:${{ steps.bump.outputs.version }}
+
+  rebuild:
+    name: Weekly security rebuild
+    needs: test
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide version bump (normal rules)
+        id: normal
+        run: |
+          python3 tools/version_bump.py decide
+
+      # D-07: publish only when commits warrant a bump OR the newest published
+      # image has pending Debian upgrades. Exit code 2 (check failed) fails the job.
+      - name: Check pending Debian upgrades
+        id: pending
+        if: steps.normal.outputs.bump == 'none'
+        run: |
+          TAG=$(git describe --tags --abbrev=0)
+          TAG=${TAG#v}
+          set +e
+          OUT=$(sh tools/security_rebuild_check.sh "peterscholer74/pellmon:$TAG")
+          RC=$?
+          set -e
+          echo "$OUT"
+          if [ "$RC" -ne 0 ]; then
+            echo "::error::pending-update check failed (exit $RC)"
+            exit "$RC"
+          fi
+          N=$(echo "$OUT" | tail -n 1 | sed 's/^pending=//')
+          echo "pending=$N" >> "$GITHUB_OUTPUT"
+          if [ "$N" = "0" ]; then
+            echo "::notice::nothing to publish"
+          fi
+
+      - name: Force patch bump for security rebuild
+        id: patch
+        if: steps.normal.outputs.bump == 'none' && steps.pending.outputs.pending != '0'
+        run: |
+          python3 tools/version_bump.py decide --type patch
+
+      - name: Resolve rebuild version
+        id: final
+        run: |
+          if [ "${{ steps.patch.outputs.bump }}" != "" ]; then
+            echo "bump=${{ steps.patch.outputs.bump }}" >> "$GITHUB_OUTPUT"
+            echo "version=${{ steps.patch.outputs.version }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "bump=${{ steps.normal.outputs.bump }}" >> "$GITHUB_OUTPUT"
+            echo "version=${{ steps.normal.outputs.version }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Summary
+        run: |
+          echo "Security rebuild: pending=${{ steps.pending.outputs.pending }}, bump=${{ steps.final.outputs.bump }}, version=${{ steps.final.outputs.version }}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit and tag version bump
+        if: steps.final.outputs.bump != 'none'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add VERSION
+          git commit -m "chore: bump version to ${{ steps.final.outputs.version }} [skip ci]"
+          git tag -a "v${{ steps.final.outputs.version }}" -m "Release ${{ steps.final.outputs.version }}"
+          git push origin HEAD:master
+          git push origin "v${{ steps.final.outputs.version }}"
+
+      - name: Set up QEMU
+        if: steps.final.outputs.bump != 'none'
+        uses: docker/setup-qemu-action@v4
+
+      - name: Set up Docker Buildx
+        if: steps.final.outputs.bump != 'none'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to Docker Hub
+        if: steps.final.outputs.bump != 'none'
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # no-cache and pull: a cached apt-get layer would ship stale packages.
+      - name: Build and push
+        if: steps.final.outputs.bump != 'none'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          push: true
+          no-cache: true
+          pull: true
+          tags: |
+            peterscholer74/pellmon:latest
+            peterscholer74/pellmon:${{ steps.final.outputs.version }}
