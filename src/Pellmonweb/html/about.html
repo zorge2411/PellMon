@@ -3,8 +3,65 @@
 About
 </%def>
 <div class="container">
-        <h3>Version</h1>
+        <h3>Version</h3>
         <div>
             ${version}
         </div>
+
+        <h3>What is PellMon</h3>
+        <p>
+            PellMon is a web monitor and settings interface for NBE and Scotte pellet burners.
+            It reads values from the burner over its serial protocol, logs them in an RRD
+            database and draws the graphs you see on the main page. You can also read and change
+            burner settings from the web interface.
+        </p>
+
+        <h3>The menu pages</h3>
+        <dl>
+            <dt>Consumption</dt>
+            <dd>Graphs of pellet consumption over the last 24 hours, 7 days, 8 weeks and 1 year.</dd>
+            <dt>Parameters</dt>
+            <dd>The burner values, grouped into Control (command buttons), Data (measured values) and
+                Settings (values you can change with the Set button). You can switch between a basic
+                and a full list of parameters. Reading and changing values requires you to be logged in.</dd>
+            <dt>View log</dt>
+            <dd>The newest lines of the PellMon server log, latest first.</dd>
+            <dt>Settings</dt>
+            <dd>Choose which system image is shown on the main page.</dd>
+            <dt>Home Assistant</dt>
+            <dd>Connection settings for the MQTT broker used by Home Assistant: broker address and
+                login, optional TLS, topic and discovery names, the refresh interval, a switch for
+                allowing commands, and a button that tests the connection without saving.</dd>
+            <dt>Weather</dt>
+            <dd>Turns on the OpenWeatherMap lookup for a location of your choice. It needs your own
+                OpenWeatherMap API key and shows whether the last update worked.</dd>
+            <dt>Backup</dt>
+            <dd>Automatic backups of the database on a daily or weekly schedule, with a choice of how
+                many to keep. You can also start a backup now, test the backup folder and restore
+                from an earlier backup (you must type RESTORE to confirm). Configuration files are
+                not restored.</dd>
+            <dt>Login</dt>
+            <dd>Sign in to read and change parameters and to save settings on the other pages.
+                When you are signed in, the link changes to Logout.</dd>
+        </dl>
+
+        <h3>Home Assistant</h3>
+        <p>
+            PellMon can publish the burner values to an MQTT broker so that Home Assistant finds
+            them automatically. If you allow commands on the Home Assistant page, Home Assistant
+            can also change burner settings and reset alarms, within the burner's limits. Turning
+            the burner on or off is never possible from Home Assistant.
+        </p>
+
+        <h3>Credits and license</h3>
+        <p>
+            PellMon was created by Anders Nylund (copyright 2013) and is free software released
+            under the GNU General Public License, version 3 or later for most of the code. The
+            original project is
+            <a href="https://github.com/motoz/PellMon" target="_blank" rel="noopener">PellMon on GitHub</a>.
+            This version is maintained as a fork at
+            <a href="https://github.com/zorge2411/PellMon" target="_blank" rel="noopener">github.com/zorge2411/PellMon</a>.
+            License text:
+            <a href="https://www.gnu.org/licenses/gpl-3.0.html" target="_blank" rel="noopener">gnu.org/licenses/gpl-3.0</a>.
+        </p>
 </div>
